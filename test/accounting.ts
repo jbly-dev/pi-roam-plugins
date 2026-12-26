@@ -1,14 +1,23 @@
 // Diagnostic only. One fresh thread per completion, no lookups of existing sessions.
+import { uuidv7 } from "@earendil-works/pi-roam/v1/worker";
 import { backend, type Login } from "../codex.ts";
 
+// Match Codex thread IDs and the whole-second root timestamp in tui/src/analytics/tasks.rs.
+// This does not register a native thread or guarantee consumer accounting is available.
 export function newThread() {
-	return { thread_id: crypto.randomUUID(), created_at: new Date().toISOString(), descendant_thread_ids: [] };
+	const thread_id = uuidv7();
+	const created_at = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
+	return { thread_id, created_at, descendant_thread_ids: [] };
 }
 type Thread = ReturnType<typeof newThread>;
 
 // Consumer task accounting, not enterprise thread estimates or API-key turn costs:
 // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/backend-client/src/client/task_usage.rs
 export async function query(auth: Login, threads: Thread[]) {
+	// Only disjoint, single-turn roots. Never let two probes claim the same row.
+	if (!threads.length || threads.length > 100 || new Set(threads.map((t) => t.thread_id)).size !== threads.length)
+		throw new Error();
+	if (threads.some((t) => !t.thread_id.trim() || t.descendant_thread_ids.length)) throw new Error();
 	const response = await fetch(`${backend}/wham/usage/thread_usage/query_v2`, {
 		method: "POST",
 		redirect: "error",

@@ -6,6 +6,18 @@ import { route } from "../codex.ts";
 import { accountedSpeed, newThread, query } from "./accounting.ts";
 
 const sol = "gpt-6.2-sol";
+it("uses Codex-shaped roots and rejects overlapping accounting queries before sending", async (t) => {
+	const auth = { token: "fake", account: "fixture", key: "fixture" };
+	const root = newThread();
+	assert.equal(root.thread_id[14], "7");
+	assert.equal(Date.parse(root.created_at) % 1000, 0);
+	assert.deepEqual(root.descendant_thread_ids, []);
+	const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ threads: [root, newThread()] }));
+	for (const invalid of [[], [root, root], [{ ...root, thread_id: "" }], Array.from({ length: 101 }, newThread)])
+		await assert.rejects(query(auth, invalid));
+	assert.equal(fetch.mock.callCount(), 0);
+});
+
 it("matches isolated task usage by thread, not request order, and rejects ambiguous rows", async (t) => {
 	const auth = { token: "fake", account: "fixture", key: "fixture" };
 	const threads = [newThread(), newThread()];

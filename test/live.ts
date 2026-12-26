@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { loadProvider, normalizeContext } from "@earendil-works/pi-roam/v1/worker";
+import { loadProvider, normalizeContext, uuidv7 } from "@earendil-works/pi-roam/v1/worker";
 import { backend, Failure, login, offers, readCodex, usage } from "../codex.ts";
 import { Meter } from "../meter.ts";
 import { accountedSpeed, newThread, query } from "./accounting.ts";
@@ -74,7 +74,7 @@ async function run() {
 	const initial = await query(auth, threads);
 	if (initial.some((row) => row.data_status !== "unavailable" || row.groups.length)) throw new Error();
 	for (const { name, choice, model, thread } of probes) {
-		const ids = { thread_id: thread.thread_id, session_id: thread.thread_id, turn_id: crypto.randomUUID() };
+		const ids = { thread_id: thread.thread_id, session_id: thread.thread_id, turn_id: uuidv7() };
 		const client_metadata = { ...ids, "x-codex-turn-metadata": JSON.stringify(ids) };
 		let socket: WebSocket | undefined,
 			wireTier: string | undefined,
@@ -162,7 +162,8 @@ async function run() {
 			WebSocket.prototype.send = send;
 		}
 	}
-	// Codex TUI thread_usage.rs settlement delays. No fallback to client pricing.
+	// Borrow the TUI's enterprise estimate polling budget, not a consumer settlement SLA.
+	// Unavailable at the deadline is still unknown. No fallback to client pricing.
 	for (const delay of [15, 60, 120]) {
 		await wait(delay * 1000);
 		const rows = await query(auth, threads);
