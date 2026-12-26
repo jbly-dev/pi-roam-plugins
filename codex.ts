@@ -74,6 +74,14 @@ export async function readCodex(
 	return data;
 }
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+// Codex reports account restrictions separately from the rolling windows.
+const reached = new Set<unknown>([
+	"rate_limit_reached",
+	"workspace_owner_credits_depleted",
+	"workspace_member_credits_depleted",
+	"workspace_owner_usage_limit_reached",
+	"workspace_member_usage_limit_reached",
+]);
 export function usage(data: unknown, now = Date.now()): Usage {
 	const raw = record(data);
 	const plan =
@@ -107,8 +115,13 @@ export function usage(data: unknown, now = Date.now()): Usage {
 			add(`Additional ${i + 1}`, record(row).rate_limit);
 		});
 	const limits = record(raw.rate_limit);
-	if (!windows.length && typeof limits.allowed !== "boolean") throw new Failure("invalid");
-	return { plan, windows, blocked: limits.limit_reached === true || limits.allowed === false };
+	const blocked =
+		limits.limit_reached === true ||
+		limits.allowed === false ||
+		record(raw.spend_control).reached === true ||
+		reached.has(record(raw.rate_limit_reached_type).type);
+	if (!blocked && !windows.length && limits.allowed !== true) throw new Failure("invalid");
+	return { plan, windows, blocked };
 }
 
 function record(value: unknown): Record<string, unknown> {

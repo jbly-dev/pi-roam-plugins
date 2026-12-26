@@ -66,6 +66,33 @@ it("sanitizes windows, keeps real lengths, reset units and blocks; no fabricated
 	assert.equal(usage({ rate_limit: { allowed: false } }).blocked, true);
 	assert.throws(() => usage({ rate_limit: { primary_window: { used_percent: "wrong" } } }), Failure);
 });
+it("pauses saved speeds on account-wide limits even when windows have room, then resumes", async (t) => {
+	const meter = new Meter();
+	const a = source("a");
+	const defaults = () => [saved("a", "ultrafast")];
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const data = limits(10);
+	const account = { ...data, rate_limit: { ...data.rate_limit, allowed: true, limit_reached: false } };
+	let response: unknown = account;
+	t.mock.method(globalThis, "fetch", async (url: string) =>
+		Response.json(url.endsWith("usage") ? response : catalog("ultrafast")),
+	);
+	for (const restriction of [
+		{ spend_control: { reached: true } },
+		{ rate_limit_reached_type: { type: "workspace_member_usage_limit_reached" } },
+		{ rate_limit_reached_type: { type: "workspace_owner_credits_depleted" } },
+	]) {
+		response = { ...account, ...restriction };
+		now += 120000;
+		assert.equal(await meter.request(request("a"), a, defaults), undefined);
+		assert.equal(meter.eligible("a", saved("a").key, ultra), false);
+	}
+	assert.equal(usage({ spend_control: { reached: true } }).blocked, true);
+	response = { ...account, spend_control: { reached: false }, rate_limit_reached_type: null };
+	now += 120000;
+	assert.equal((await meter.request(request("a"), a, defaults))?.payload.service_tier, "ultrafast");
+});
 it("rejects invalid/expired auth and unverified account claims", () => {
 	for (const val of [undefined, "sk-api", token("bad\nvalue"), token("a", ""), token("a", "s", 0), "a.b.c"])
 		assert.throws(() => login(val), Failure);
