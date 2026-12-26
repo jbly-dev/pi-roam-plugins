@@ -13,7 +13,13 @@ it("uses Codex-shaped roots and rejects overlapping accounting queries before se
 	assert.equal(Date.parse(root.created_at) % 1000, 0);
 	assert.deepEqual(root.descendant_thread_ids, []);
 	const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ threads: [root, newThread()] }));
-	for (const invalid of [[], [root, root], [{ ...root, thread_id: "" }], Array.from({ length: 101 }, newThread)])
+	for (const invalid of [
+		[],
+		[root, root],
+		[{ ...root, thread_id: "" }],
+		[{ ...root, thread_id: "é".repeat(257) }],
+		Array.from({ length: 101 }, newThread),
+	])
 		await assert.rejects(query(auth, invalid));
 	assert.equal(fetch.mock.callCount(), 0);
 });
@@ -21,16 +27,22 @@ it("uses Codex-shaped roots and rejects overlapping accounting queries before se
 it("matches isolated task usage by thread, not request order, and rejects ambiguous rows", async (t) => {
 	const auth = { token: "fake", account: "fixture", key: "fixture" };
 	const threads = [newThread(), newThread()];
-	const group = { model: sol, speed: "standard", product_experience: "codex" };
-	const one = { thread_id: threads[0].thread_id, data_status: "available", groups: [group] };
+	const group = { model: sol, speed: "standard", product_experience: "codex", reasoning_effort: "low" };
+	const one = {
+		thread_id: threads[0].thread_id,
+		data_status: "available",
+		usage_source: "included_plan",
+		groups: [group],
+	};
 	const two = { ...one, thread_id: threads[1].thread_id, groups: [{ ...group, speed: "ultrafast" }] };
 	let rows = [two, one];
+	let data_as_of: string | null = null;
 	t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
 		assert.equal(url, "https://chatgpt.com/backend-api/wham/usage/thread_usage/query_v2");
 		assert.equal(init.method, "POST");
 		assert.equal(init.redirect, "error");
 		assert.deepEqual(JSON.parse(String(init.body)), { threads });
-		return Response.json({ threads: rows });
+		return Response.json({ threads: rows, data_as_of });
 	});
 	const result = await query(auth, threads);
 	assert.deepEqual(
@@ -41,6 +53,20 @@ it("matches isolated task usage by thread, not request order, and rejects ambigu
 		rows = invalid;
 		await assert.rejects(query(auth, threads));
 	}
+	rows = [one, two];
+	data_as_of = "invalid";
+	await assert.rejects(query(auth, threads));
+	data_as_of = "2000-01-01T00:00:00Z";
+	assert.equal(accountedSpeed((await query(auth, threads))[0], sol), "ambiguous");
+	assert.equal(accountedSpeed({ ...one, usage_source: undefined }, sol), "unknown");
+	for (const fields of [
+		{ speed: undefined },
+		{ speed: "priority" },
+		{ reasoning_effort: null },
+		{ product_experience: "" },
+	])
+		assert.equal(accountedSpeed({ ...one, groups: [{ ...group, ...fields }] }, sol), "unknown");
+	assert.equal(accountedSpeed({ ...one, groups: [{ ...group, reasoning_effort: "high" }] }, sol), "different effort");
 	for (const status of ["partial", "unavailable"])
 		assert.equal(accountedSpeed({ ...two, data_status: status }, sol), status);
 	assert.equal(accountedSpeed(two, "gpt-6-luna"), "different model");
