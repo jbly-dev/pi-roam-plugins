@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
-import { backend, record } from "./speed.ts";
-
-export type Window = { group: string; used: number; seconds?: number; reset?: number };
-export type Usage = { plan: string; windows: Window[]; blocked: boolean };
-export const problems = ["auth", "denied", "limited", "offline", "invalid", "unavailable"] as const;
-export type Problem = (typeof problems)[number];
+import { type Choice, type Problem, type Report, tiers, type Usage } from "./own.ts";
+export const backend = "https://chatgpt.com/backend-api";
 export class Failure extends Error {
 	readonly problem: Problem;
 	readonly retry: number;
@@ -19,7 +15,14 @@ export function login(token: unknown) {
 		try {
 			const jwt = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
 			const account = jwt["https://api.openai.com/auth"]?.chatgpt_account_id;
-			if (typeof account === "string" && /^[a-z0-9_-]{1,128}$/i.test(account) && jwt.exp * 1000 > Date.now()) {
+			if (
+				typeof jwt.sub === "string" &&
+				jwt.sub &&
+				typeof account === "string" &&
+				/^[a-z0-9_-]{1,128}$/i.test(account) &&
+				Number.isSafeInteger(jwt.exp) &&
+				jwt.exp * 1000 > Date.now()
+			) {
 				const key = createHash("sha256")
 					.update(JSON.stringify([account, jwt.sub]))
 					.digest("hex");
@@ -74,10 +77,10 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
 export function usage(data: unknown, now = Date.now()): Usage {
 	const raw = record(data);
 	const plan =
-		["plus", "pro", "business", "enterprise", "edu", "team", "go", "free", "prolite", "pro_lite"].find(
-			(p) => p === raw.plan_type,
-		) ?? "ChatGPT";
-	const windows: Window[] = [];
+		"plus pro business enterprise edu team go free prolite pro_lite promax education edu_plus edu_pro"
+			.split(" ")
+			.find((p) => p === raw.plan_type) ?? "ChatGPT";
+	const windows: Usage["windows"] = [];
 	function add(group: string, limits: unknown) {
 		const obj = record(limits);
 		for (const entry of [obj.primary_window, obj.secondary_window]) {
@@ -106,4 +109,59 @@ export function usage(data: unknown, now = Date.now()): Usage {
 	const limits = record(raw.rate_limit);
 	if (!windows.length && typeof limits.allowed !== "boolean") throw new Failure("invalid");
 	return { plan, windows, blocked: limits.limit_reached === true || limits.allowed === false };
+}
+
+function record(value: unknown): Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
+}
+// Like Codex, only service_tiers[].id authorizes a tier. The deprecated
+// additional_speed_tiers, reasoning levels and price table cannot grant it.
+export function offers(data: unknown, available: readonly string[], usageData: unknown): Report["offers"] {
+	const models = record(data).models;
+	if (!Array.isArray(models)) throw new Failure("invalid");
+	// Match the actual plan code, not the sanitized label shown on the page.
+	const plan = record(usageData).plan_type;
+	const catalog = models.map(record);
+	return available.map((model) => {
+		const row = catalog.find((m) => m.slug === model);
+		if (!row) return { model, tiers: [], reason: "missing" };
+		function restricted(entry: Record<string, unknown>) {
+			const plans = entry.available_in_plans;
+			return (
+				(entry.visibility != null && entry.visibility !== "list") ||
+				entry.available === false ||
+				entry.allowed === false ||
+				entry.enabled === false ||
+				entry.allow_only_codex_cloud_agent_orchestrator === true ||
+				entry.allow_only_chatgpt_workspace_executor === true ||
+				(plans != null && (typeof plan !== "string" || !Array.isArray(plans) || !plans.includes(plan)))
+			);
+		}
+		if (restricted(row)) return { model, tiers: [], reason: "restricted" };
+		const entries = Array.isArray(row.service_tiers) ? row.service_tiers.map(record) : [];
+		return { model, tiers: tiers.filter((tier) => entries.some((e) => e.id === tier && !restricted(e))) };
+	});
+}
+export function supports(menu: Report["offers"], { model, tier }: Choice) {
+	return menu.some((o) => o.model === model && o.tiers.includes(tier));
+}
+
+export type Request = { model: { id: string; api: string; provider: string; baseUrl: string }; payload: unknown };
+// Durable passes the original model (provider = thing ID), even when pi-ai
+// dispatches through the built-in provider. Preserve unrelated payload fields.
+export function route({ model, payload }: Request, provider: string, choice: Choice) {
+	const body = record(payload);
+	if (
+		model.provider !== provider ||
+		model.api !== "openai-codex-responses" ||
+		model.baseUrl !== backend ||
+		model.id !== choice.model ||
+		body.model !== choice.model ||
+		Object.hasOwn(body, "service_tier") ||
+		!tiers.includes(choice.tier)
+	)
+		return undefined;
+	return { payload: { service_tier: choice.tier, ...body } };
 }

@@ -1,13 +1,21 @@
-import { type Context, defineFacet, forbidden, isChordError, until, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import {
+	type Context,
+	contribute,
+	defineFacet,
+	forbidden,
+	type PersonId,
+	until,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { admitBySessionAccess, GenerationTask, hook } from "@earendil-works/pi-roam/v1/worker";
 import { type InterfaceHeld, SessionSettings, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
-import { Failure, login } from "./codex.ts";
+import { backend, Failure, login } from "./codex.ts";
 import { Meter } from "./meter.ts";
 import { Access, Dashboard, kind } from "./own.ts";
-import { backend } from "./speed.ts";
+import { meterPlugin } from "./plugin.ts";
 
-export default defineFacet((host, self) => {
+export default defineFacet((host) => {
 	const meter = new Meter();
 	let providers: readonly InterfaceHeld<typeof ModelProvider>[] = [];
 	function provider(id: string) {
@@ -26,81 +34,86 @@ export default defineFacet((host, self) => {
 		if (ref !== provider(id) || (auth.baseUrl && auth.baseUrl !== backend)) throw new Failure("auth");
 		return login(auth.apiKey);
 	}
-	thingHarness(self, ModelProvider, (held) => {
-		providers = held.filter((p) => p.kind === kind && p.granted.has("use"));
-		meter.keep(new Set(providers.map((p) => p.thing)));
+	function source(id: string, ctx: Context) {
 		return {
-			hooks: [
-				hook(GenerationTask, {
-					beforeProviderRequest: (request, _api, ctx) =>
-						meter.request(request, () => auth(request.model.provider, ctx)),
-				}),
-			],
+			auth: () => auth(id, ctx),
+			models: async () => {
+				if (provider(id).info.value.catalog.kind !== "listed") throw new Failure("unavailable");
+				const models = await until(
+					provider(id).models,
+					() => true,
+					withAbortSignal(AbortSignal.timeout(5000), ctx),
+				);
+				return models.rows.map((row) => row.model);
+			},
 		};
+	}
+	contribute(host, meterPlugin.id("routing"), (self) => {
+		const rules = self.get(Access, { person: "" as PersonId });
+		const defaults = () => (rules.state.value.kind === "live" ? rules.defaults.value : []);
+		thingHarness(self, ModelProvider, (held) => {
+			providers = held.filter((p) => p.kind === kind && p.granted.has("use"));
+			meter.keep(new Set(providers.map((p) => p.thing)));
+			return {
+				hooks: [
+					hook(GenerationTask, {
+						beforeProviderRequest: (request, _api, ctx) =>
+							meter.request(request, source(request.model.provider, ctx), defaults, ctx.abortSignal),
+					}),
+				],
+			};
+		});
 	});
 	host.serve(
 		Dashboard,
-		({ session }, principal, _admitted, object) => {
+		(_params, principal, _admitted, object) => {
 			if (principal.kind !== "person") throw forbidden("Person required");
-			const allowed = object.get(Access, { session, person: principal.person }).providers;
+			const access = object.get(Access, { person: principal.person });
 			const settings = object.registry(SessionSettings);
-			const revision = object.writable(0);
-			// A dashboard can be released before its asynchronous close runs.
-			// A stale subscriber must not break construction of the generation part.
-			const update = () => {
-				try {
-					revision.set(revision.value + 1);
-				} catch (error) {
-					if (!isChordError(error) || error.code !== "released") throw error;
-					meter.listeners.delete(update);
-				}
-			};
-			object.open(
-				async () => {
-					meter.listeners.add(update);
-					return update;
-				},
-				async () => {
-					meter.listeners.delete(update);
-				},
-			);
+			// Only show defaults for identities verified by this person's own dashboard.
+			const logins = object.writable(new Map<string, string>());
 			function check(id: string) {
-				if (!allowed.value.some((row) => row.id === id)) throw forbidden("Provider management required");
+				if (access.state.value.kind !== "live" || !access.providers.value.some((row) => row.id === id))
+					throw forbidden("Provider management required");
 			}
 			return {
 				accounts: () =>
-					object.derive([allowed, settings, revision], ([rows, state]) =>
-						rows.map(({ id, name }) => {
-							const current = state?.known ? state.model : null;
-							return {
-								...meter.describe(id, name),
-								...(current?.provider === id ? { current: current.model } : {}),
-							};
-						}),
+					object.derive(
+						[access.providers, access.owner, access.defaults, settings, logins],
+						([rows, owner, defaults, state, keys]) =>
+							rows.map(({ id, name }) => {
+								const current = state?.known ? state.model : null;
+								const key = keys.get(id);
+								const choices = defaults
+									.filter((row) => row.id === id && row.key === key)
+									.map(({ model, tier }) => ({ model, tier }));
+								return {
+									id,
+									name,
+									owner,
+									choices,
+									...(current?.provider === id ? { current: current.model } : {}),
+								};
+							}),
 					),
 				refresh: async ({ id }, ctx) => {
 					check(id);
-					const report = await meter.refresh(
-						id,
-						{
-							auth: () => auth(id, ctx),
-							models: async () => {
-								const models = await until(
-									provider(id).models,
-									() => true,
-									withAbortSignal(AbortSignal.timeout(5000), ctx),
-								);
-								return models.rows.map((row) => row.model);
-							},
-						},
-						ctx.abortSignal,
-					);
+					const report = await meter.refresh(id, source(id, ctx), ctx.abortSignal);
 					check(id);
+					const entry = meter.entries.get(id);
+					const key = entry?.report === report ? entry.key : "";
+					if (logins.value.get(id) !== key) logins.set(new Map(logins.value).set(id, key));
 					return report;
 				},
-				choose: async ({ id, checked, choice }) => {
+				choose: async ({ id, checked, model, tier }, ctx) => {
 					check(id);
-					return meter.choose(id, checked, choice);
+					if (!access.owner.value) throw forbidden("Pi owner required");
+					const { key } = await auth(id, ctx);
+					check(id);
+					if (logins.value.get(id) !== key) return false;
+					if (tier && !meter.eligible(id, key, { model, tier }, checked)) return false;
+					await access.save({ id, key, model, tier }, ctx);
+					return true;
 				},
 			};
 		},

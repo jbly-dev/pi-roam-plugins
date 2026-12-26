@@ -1,7 +1,7 @@
 {
 	"name": "jbly-codex-meter",
-	"version": "0.1.0",
-	"description": "ChatGPT subscription windows and session speed controls for OpenAI Codex agents.",
+	"version": "0.2.0",
+	"description": "ChatGPT usage and Pi-wide speed requests per Codex login and model.",
 	"keywords": [
 		"pi-roam-plugin",
 		"codex"
@@ -25,5 +25,13 @@
 		"format": "biome check --write .",
 		"test": "node --import @earendil-works/pi-roam/v1/testing/register --test 'test/*.test.ts'",
 		"probe": "node test/live.ts"
-	}
+	},
+	"files": [
+		"plugin.json",
+		"*.ts",
+		"*.tsx",
+		"*.module.css",
+		"CHANGELOG.md",
+		"tsconfig.json"
+	]
 }

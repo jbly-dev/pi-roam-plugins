@@ -1,10 +1,9 @@
 import { defineFacet, type SessionId } from "@earendil-works/pi-roam/v1";
-import { type Access, Popover, useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { type Access, KeyboardArrowDownIcon, Popover, useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useState } from "react";
-import { type Account, Dashboard, type Report } from "./own.ts";
+import { type Account, Dashboard, freshFor, multiplier, type Report, type Tier, tiers, type Usage } from "./own.ts";
 import styles from "./panel.module.css";
-import { AccountCard, Panel, Summary } from "./panel.tsx";
 import { meterPlugin } from "./plugin.ts";
 import { watchUsage } from "./refresh.ts";
 
@@ -37,48 +36,214 @@ function Accounts({ rows, api }: { rows: readonly Account[]; api: Api }) {
 	});
 	// Accounts is keyed by the exact login list; choices and Last routed must not restart polling.
 	const [ids] = useState(() => rows.map((row) => row.id));
-	useEffect(() => {
-		const timer = setInterval(() => setNow(Date.now()), 15000);
-		const stops = ids.map((id) => watchUsage(() => read(id)));
-		return () => {
-			clearInterval(timer);
-			for (const stop of stops) stop();
-		};
-	}, [ids]);
+	useEffect(() => watchUsage(ids, (id) => read(id), setNow), [ids]);
 	const current = rows.find((row) => row.current) ?? rows[0]!;
 	return (
 		<Popover.Root>
 			<Popover.Trigger className={styles.trigger} aria-label={`Codex usage and speed · ${current.name}`}>
-				<Summary current={current} reports={reports} now={now} />
+				{summary(current, reports[current.id], now)}
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner side="top" sideOffset={4} align="start">
 					<Popover.Popup>
-						<Panel>
+						<div className={styles.panel}>
 							{rows.map((row) => (
-								<Connected key={row.id} api={api} row={row} report={reports[row.id]} now={now} />
+								<AccountCard key={row.id} api={api} row={row} report={reports[row.id]} now={now} />
 							))}
-						</Panel>
+						</div>
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
 		</Popover.Root>
 	);
 }
-function Connected({ api, row, report, now }: { api: Api; row: Account; report?: Report; now: number }) {
+
+const notices = {
+	auth: "Check Codex sign-in or provider settings.",
+	denied: "Access denied.",
+	offline: "Offline",
+	limited: "Rate limited",
+	invalid: "Unknown usage format",
+	unavailable: "Unavailable",
+};
+const label = (tier: Tier) => (tier === "ultrafast" ? "Ultra Fast" : "Fast");
+function clock(ms: number) {
+	return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+function span(seconds?: number) {
+	if (!seconds) return "Limit";
+	for (const [unit, suffix] of [
+		[86400, "d"],
+		[3600, "h"],
+		[60, "m"],
+	] as const)
+		if (seconds % unit === 0) return `${seconds / unit}${suffix}`;
+	return `${seconds}s`;
+}
+function reset(ms: number | undefined, now: number) {
+	if (!ms) return "—";
+	const m = Math.ceil((ms - now) / 60000);
+	if (m <= 0) return "due";
+	if (m < 60) return `${m}m`;
+	if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+	return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+const left = (used: number) => Math.max(0, Math.round((100 - used) * 10) / 10);
+function limits(report?: Report) {
+	return report?.usage?.windows.filter((w) => w.group === "Codex") ?? [];
+}
+function stale(report: Report, now: number) {
+	return !!report.problem || report.checked + freshFor <= now;
+}
+function summary(current: Account, report: Report | undefined, now: number) {
+	const windows = limits(report);
+	if (!report || stale(report, now) || report.usage?.blocked || !windows.length)
+		return (
+			<span className={styles.badge} title={`${current.name} · Codex usage`}>
+				{report ? "Codex !" : "Codex…"}
+			</span>
+		);
+	const value = Math.min(...windows.map((w) => left(w.used)));
+	const color = value <= 10 ? "var(--amber)" : "var(--sea)";
+	const hint = windows.map((w) => `${span(w.seconds)} ${left(w.used)}% left`).join(" · ");
+	return (
+		<span className={styles.badge} title={`${current.name} · ${hint}`}>
+			<span className={styles.ring} style={{ background: `conic-gradient(${color} ${value}%,var(--line) 0)` }} />
+			{value}% left
+		</span>
+	);
+}
+
+function AccountCard({ api, row, report, now }: { api: Api; row: Account; report?: Report; now: number }) {
+	const data = report?.usage;
+	const other = data?.windows.filter((w) => w.group !== "Codex") ?? [];
+	function line(w: Usage["windows"][number], i: number) {
+		const when = w.reset ? new Date(w.reset).toLocaleString() : "unknown";
+		const value = left(w.used);
+		return (
+			<div className={styles.line} key={i} title={`${w.used}% used · Reset ${when}`}>
+				<span>
+					{w.group === "Codex" ? "" : `${w.group} `}
+					{span(w.seconds)}
+				</span>
+				<span className={styles.track}>
+					<span style={{ width: `${value}%`, background: value <= 10 ? "var(--amber)" : "var(--sea)" }} />
+				</span>
+				<strong>{value}% left</strong>
+				<span title={`Reset ${when}`}>↺ {reset(w.reset, now)}</span>
+			</div>
+		);
+	}
+	return (
+		<section className={styles.card}>
+			<div className={styles.heading}>
+				<strong title={`${row.name} · ${row.id.slice(-6)}`}>{row.name}</strong>
+				<small>{data?.plan}</small>
+				{row.current && <span className={styles.dot} title={`Session: ${row.current}`} />}
+			</div>
+			{!report && "Checking…"}
+			{report?.problem && <div className={styles.warn}>{notices[report.problem]}</div>}
+			{data && report && stale(report, now) && <div className={styles.warn}>Stale · {clock(report.checked)}</div>}
+			{data?.blocked && <div className={styles.warn}>Usage restricted</div>}
+			{limits(report).map(line)}
+			{data && !data.windows.length && "No usage reported"}
+			{other.length > 0 && (
+				<details>
+					<summary>Other limits ({other.length})</summary>
+					{other.map(line)}
+				</details>
+			)}
+			{report && <Speeds api={api} row={row} report={report} now={now} />}
+		</section>
+	);
+}
+
+function SpeedIcon({ tier }: { tier?: Tier }) {
+	const bolt = "M9 1 2 10h4l-1 7 7-10H8Z";
+	return (
+		<svg aria-hidden="true" width="22" height="18" viewBox="0 0 22 18" fill="currentColor">
+			{tier ? (
+				<>
+					<path d={bolt} transform={tier === "priority" ? "translate(4)" : undefined} />
+					{tier === "ultrafast" && <path d={bolt} transform="translate(8)" />}
+				</>
+			) : (
+				<path
+					d="M5 14a7 7 0 1 1 12 0H5Z M11 11l3-4"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="1.6"
+					strokeLinecap="round"
+				/>
+			)}
+		</svg>
+	);
+}
+
+function Speeds({ api, row, report, now }: { api: Api; row: Account; report: Report; now: number }) {
 	const { run, pending } = useAction(api);
 	const [failed, setFailed] = useState(false);
+	const { choices, owner } = row;
+	const paused = stale(report, now) || report.usage?.blocked || report.catalogProblem;
+	const offered = report.offers.filter((o) => o.tiers.length);
+	const models = new Set([...choices, ...offered].map((o) => o.model));
+	if (!models.size && !report.catalogProblem) return null;
+	async function choose(model: string, value: string) {
+		const tier = tiers.find((t) => t === value) ?? null;
+		const result = await run((ctx) => api.choose({ id: row.id, checked: report.checked, model, tier }, ctx));
+		setFailed(result.kind !== "done" || !result.value);
+	}
 	return (
-		<AccountCard
-			row={row}
-			report={report}
-			now={now}
-			failed={failed}
-			pending={pending}
-			choose={async (choice) => {
-				const result = await run((ctx) => api.choose({ id: row.id, checked: report?.checked ?? 0, choice }, ctx));
-				setFailed(result.kind !== "done" || !result.value);
-			}}
-		/>
+		<details className={styles.speed}>
+			<summary>{choices.length ? `Speeds · ${choices.length}` : "Normal"}</summary>
+			<div className={styles.controls}>
+				{!owner && <span>Only a Pi owner can edit speeds.</span>}
+				{report.catalogProblem && <span>Models: {notices[report.catalogProblem]}</span>}
+				{Array.from(models, (model) => {
+					const offer = report.offers.find((o) => o.model === model);
+					const active = choices.find((c) => c.model === model)?.tier;
+					const blocked = paused || !offer?.tiers.length;
+					const suspended = active && (blocked || !offer?.tiers.includes(active));
+					return (
+						<label key={model} className={styles.model}>
+							<span>
+								{model}
+								{row.current === model && <span className={styles.dot} title="Current model" />}
+								{suspended && <small>Paused</small>}
+							</span>
+							<span className={styles.picker} data-active={active}>
+								<SpeedIcon tier={active} />
+								<KeyboardArrowDownIcon size={13} />
+								<select
+									aria-label={`Speed for ${model} on ${row.name}`}
+									title={`${active ? label(active) : "Normal"} · Pi-wide until reset. Requests may cost more. ?× means unknown usage cost.`}
+									value={active ?? ""}
+									disabled={!owner || pending || (!!blocked && !active)}
+									onChange={(event) => choose(model, event.target.value)}
+								>
+									<optgroup label="Pi-wide requests · usage">
+										<option value="">Normal</option>
+										{tiers.map((tier) => {
+											const offered = offer?.tiers.includes(tier);
+											const cost = `${multiplier(model, tier) ?? "?"}×`;
+											return (
+												<option key={tier} value={tier} disabled={!!paused || !offered}>
+													{label(tier)} {offered ? cost : tier === active ? "" : "· not offered"}
+												</option>
+											);
+										})}
+									</optgroup>
+								</select>
+							</span>
+						</label>
+					);
+				})}
+				{failed && (
+					<span role="alert" className={styles.warn}>
+						Couldn’t apply. Wait for the next update.
+					</span>
+				)}
+			</div>
+		</details>
 	);
 }

@@ -1,34 +1,32 @@
-// A single in-flight check per visible page/login. Resume when overdue, but
-// never turn a visibility change into a way around the server's Retry-After.
+// One clock for reset labels and all logins. A slow or rate-limited login
+// doesn't hold up the others, and hidden pages have no timer.
 export function watchUsage(
-	read: () => Promise<number>,
+	ids: readonly string[],
+	read: (id: string) => Promise<number>,
+	setNow: (now: number) => void,
 	page: Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> = document,
 ) {
-	let stopped = false,
-		busy = false,
-		due = 0;
+	const due = new Map<string, number>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	async function check() {
+	function tick() {
 		clearTimeout(timer);
-		if (stopped || busy || page.hidden) return;
-		if (Date.now() >= due) {
-			busy = true;
-			try {
-				const retryAt = await read();
-				due = Math.max(Date.now() + 120000, retryAt);
-			} catch {
-				due = Date.now() + 120000;
-			} finally {
-				busy = false;
-			}
+		if (page.hidden) return;
+		const now = Date.now();
+		setNow(now);
+		for (const id of ids) {
+			if (now < (due.get(id) ?? 0)) continue;
+			due.set(id, Infinity);
+			void read(id).then(
+				(retry) => due.set(id, Math.max(now + 120000, retry)),
+				() => due.set(id, now + 120000),
+			);
 		}
-		if (!stopped && !page.hidden) timer = setTimeout(check, Math.max(0, due - Date.now()));
+		timer = setTimeout(tick, 15000);
 	}
-	page.addEventListener("visibilitychange", check);
-	void check();
+	page.addEventListener("visibilitychange", tick);
+	tick();
 	return () => {
-		stopped = true;
 		clearTimeout(timer);
-		page.removeEventListener("visibilitychange", check);
+		page.removeEventListener("visibilitychange", tick);
 	};
 }

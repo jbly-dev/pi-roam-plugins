@@ -20,7 +20,7 @@ export default defineFacet((_host, self) => {
 			return Response.json(
 				account === "second"
 					? {
-							plan_type: "business",
+							plan_type: "enterprise",
 							rate_limit: {
 								primary_window: { used_percent: 92, limit_window_seconds: 604800, reset_after_seconds: 92100 },
 							},
@@ -41,7 +41,11 @@ export default defineFacet((_host, self) => {
 			return Response.json({
 				models: [
 					{ slug: "gpt-6.2-sol", service_tiers: [{ id: "priority" }, { id: "ultrafast" }] },
-					{ slug: "gpt-6.3-astra", service_tiers: [{ id: "priority" }] },
+					{
+						slug: "gpt-6.3-astra",
+						service_tiers:
+							account === "second" ? [{ id: "priority" }, { id: "ultrafast" }] : [{ id: "priority" }],
+					},
 				],
 			});
 		if (url !== "https://chatgpt.com/backend-api/codex/responses" || init?.method !== "POST" || !init.body)
@@ -49,9 +53,9 @@ export default defineFacet((_host, self) => {
 		const body = JSON.parse(
 			typeof init.body === "string" ? init.body : zstdDecompressSync(init.body as Uint8Array).toString(),
 		);
-		// Echo just the actual serialized model and tier back into the transcript.
+		// Echo just the synthetic account, serialized model and tier back into the transcript.
 		const n = ++calls;
-		const text = `wire-${n}:${body.model}:${Object.hasOwn(body, "service_tier") ? String(body.service_tier) : "absent"}`;
+		const text = `wire-${n}:${account}:${body.model}:${Object.hasOwn(body, "service_tier") ? String(body.service_tier) : "absent"}`;
 		const item = { id: `msg_${n}`, type: "message", role: "assistant", content: [{ type: "output_text", text }] };
 		const response = { id: `resp_${n}`, model: body.model, status: "completed", output: [item] };
 		const events = [
