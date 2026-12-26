@@ -1,36 +1,28 @@
+import { record } from "../codex.ts";
+
 // Diagnostic only. Fixed-width output gives the same progress markers even if
 // the service coalesces tokens into different numbers of text events.
 export const target = Array.from({ length: 100 }, (_, i) => 100 + i).join(" ");
 export const cap = 512;
 
 type Point = { end: number; at: number };
-type Usage = {
-	input_tokens: number;
-	input_tokens_details?: { cached_tokens: number };
-	output_tokens: number;
-	output_tokens_details?: { reasoning_tokens: number };
-	total_tokens: number;
-};
-type Timing = {
-	response_id: string;
-	critical_path?: {
-		scope: string;
-		num_engine_calls: number;
-		engine_iapi_total_ms: number;
-		sampling_and_stream_total_ms: number;
-	};
-};
+function tokens(value: unknown) {
+	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error();
+	return value;
+}
 
 // Codex codex-api/src/engine_timing.rs: never attach a shadow call or a
 // pre-visible interval to the whole response. This isn't a tier field.
-function engine(events: Timing[], id: string, output: number, elapsed: number) {
+function engine(events: unknown[], id: string, output: number, elapsed: number) {
 	if (events.length === 0) return;
-	const [event] = events;
-	const path = event?.critical_path;
-	if (events.length !== 1 || event?.response_id !== id || path?.scope !== "response" || path.num_engine_calls !== 1)
+	const event = record(events[0]);
+	const path = record(event.critical_path);
+	if (events.length !== 1 || event.response_id !== id || path.scope !== "response" || path.num_engine_calls !== 1)
 		return;
 	const { engine_iapi_total_ms: total, sampling_and_stream_total_ms: generation } = path;
 	if (
+		typeof total !== "number" ||
+		typeof generation !== "number" ||
 		!Number.isFinite(total) ||
 		!Number.isFinite(generation) ||
 		generation < 1 ||
@@ -48,26 +40,21 @@ function engine(events: Timing[], id: string, output: number, elapsed: number) {
 export class TimingTrace {
 	private points: Point[] = [];
 	private text = "";
-	private timings: Timing[] = [];
+	private timings: unknown[] = [];
 	private id?: string;
-	private usage?: Usage;
+	private usage?: Record<string, unknown>;
 	private done?: number;
 	private last = 0;
 
 	// All times are monotonic milliseconds relative to the serialized send.
 	record(raw: unknown, at: number) {
-		const event = raw as {
-			type: string;
-			delta: string;
-			response_id?: string;
-			timing_metrics: Timing;
-			response?: { id: string; status: string; usage: Usage; error?: unknown; incomplete_details?: unknown };
-		};
+		const event = record(raw);
+		if (typeof event.type !== "string") throw new Error();
 		if (this.done !== undefined || !Number.isFinite(at) || at < this.last) throw new Error();
 		this.last = at;
-		const response = event.response;
+		const response = record(event.response);
 		if (event.type === "response.created") {
-			if (this.id || typeof response?.id !== "string" || !response.id) throw new Error();
+			if (this.id || typeof response.id !== "string" || !response.id) throw new Error();
 			this.id = response.id;
 		} else if (event.type === "responsesapi.websocket_timing") {
 			this.timings.push(event.timing_metrics);
@@ -85,13 +72,13 @@ export class TimingTrace {
 		} else if (event.type === "response.completed" || event.type === "response.done") {
 			if (
 				!this.id ||
-				response?.id !== this.id ||
+				response.id !== this.id ||
 				response.status !== "completed" ||
 				response.error ||
 				response.incomplete_details
 			)
 				throw new Error();
-			this.usage = response.usage;
+			this.usage = record(response.usage);
 			this.done = at;
 		} else if (["response.incomplete", "response.failed", "error"].includes(event.type)) throw new Error();
 	}
@@ -99,19 +86,15 @@ export class TimingTrace {
 	finish(setup: number) {
 		const { usage, points, done, id } = this;
 		if (!id || !usage || !done || this.text !== target || !Number.isFinite(setup) || setup < 0) throw new Error();
-		const { input_tokens: input, output_tokens: output, total_tokens: total } = usage;
-		const hidden = usage.output_tokens_details?.reasoning_tokens;
-		const cached = usage.input_tokens_details?.cached_tokens;
+		const input = tokens(usage.input_tokens);
+		const output = tokens(usage.output_tokens);
+		const hidden = tokens(record(usage.output_tokens_details).reasoning_tokens);
+		const cached = tokens(record(usage.input_tokens_details).cached_tokens);
 		if (
-			hidden === undefined ||
-			cached === undefined ||
-			![input, output, hidden, cached].every(Number.isSafeInteger) ||
-			input <= 0 ||
-			cached < 0 ||
+			input === 0 ||
 			cached > input ||
-			hidden < 0 ||
 			output > cap ||
-			total !== input + output ||
+			usage.total_tokens !== input + output ||
 			output - hidden < 150 ||
 			output - hidden > 250
 		)

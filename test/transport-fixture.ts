@@ -1,8 +1,9 @@
 // Test-only worker facet. Installed ONLY on the disposable testServer, never
 // imported by Codex Meter. The session worker is a separate Node process.
-import { zstdDecompressSync } from "node:zlib";
+
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { HarnessSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { bodyOf, sse } from "./fixture.ts";
 
 export default defineFacet((_host, self) => {
 	self.contribute(HarnessSettings, {
@@ -10,6 +11,8 @@ export default defineFacet((_host, self) => {
 		retry: { enabled: false, maxRetries: 0, baseDelayMs: 0 },
 	});
 	let calls = 0;
+	// Fail closed even if an adapter change ignores the SSE setting.
+	Object.defineProperty(globalThis, "WebSocket", { value: undefined });
 	// No pass-through: neither metadata nor inference can use the network.
 	globalThis.fetch = async (url, init) => {
 		const headers = new Headers(init?.headers);
@@ -50,21 +53,10 @@ export default defineFacet((_host, self) => {
 			});
 		if (url !== "https://chatgpt.com/backend-api/codex/responses" || init?.method !== "POST" || !init.body)
 			throw new Error("unexpected network");
-		const body = JSON.parse(
-			typeof init.body === "string" ? init.body : zstdDecompressSync(init.body as Uint8Array).toString(),
-		);
+		const body = bodyOf(init.body);
 		// Echo just the synthetic account, serialized model and tier back into the transcript.
 		const n = ++calls;
 		const text = `wire-${n}:${account}:${body.model}:${Object.hasOwn(body, "service_tier") ? String(body.service_tier) : "absent"}`;
-		const item = { id: `msg_${n}`, type: "message", role: "assistant", content: [{ type: "output_text", text }] };
-		const response = { id: `resp_${n}`, model: body.model, status: "completed", output: [item] };
-		const events = [
-			{ type: "response.created", response: { id: response.id } },
-			{ type: "response.output_item.done", output_index: 0, item },
-			{ type: "response.completed", response },
-		];
-		return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
-			headers: { "content-type": "text/event-stream" },
-		});
+		return sse(body.model, text, {}, `resp_${n}`);
 	};
 });

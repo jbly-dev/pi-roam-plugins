@@ -18,7 +18,6 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { meterPlugin } from "./plugin.ts";
 
-export const kind = "pi.providers.openai-codex";
 const Provider = obj({ id: str(), name: str() });
 export const tiers = ["priority", "ultrafast"] as const;
 const Tier = oneOf(...tiers);
@@ -29,8 +28,14 @@ const key = { id: str(), key: str(), model: str() };
 export const Saved = obj({ ...key, tier: Tier });
 export type Saved = Static<typeof Saved>;
 export const Change = obj({ ...key, tier: union([Tier, nul()]) });
-// Only the session worker can see login fingerprints. An empty person is the
-// generation hook: read-only, scoped to providers the session agent can use.
+// Server → session worker only. Generation gets no write method or person identity.
+export const Routing = meterPlugin.remote("routing-defaults", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { defaults: arr(Saved) },
+});
 export const Access = meterPlugin.remote("access", {
 	version: 2,
 	params: { person: PersonId },
@@ -46,11 +51,10 @@ const Usage = obj({ windows: arr(Window), plan: str(), blocked: bool() });
 export type Usage = Static<typeof Usage>;
 const Report = obj({
 	checked: int(),
-	retryAt: int(),
 	problem: opt(Problem),
 	catalogProblem: opt(Problem),
 	usage: opt(Usage),
-	offers: arr(obj({ model: str(), tiers: arr(Tier), reason: opt(oneOf("missing", "restricted")) })),
+	offers: arr(obj({ model: str(), tiers: arr(Tier) })),
 });
 export type Report = Static<typeof Report>;
 const Account = obj({
@@ -59,22 +63,34 @@ const Account = obj({
 	current: opt(str()),
 	owner: bool(),
 	choices: arr(Choice),
+	report: opt(Report),
 });
 export type Account = Static<typeof Account>;
 export const Dashboard = meterPlugin.remote("dashboard", {
-	version: 2,
+	version: 3,
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
 	state: { accounts: arr(Account) },
 	methods: {
-		refresh: method(obj({ id: str() }), Report),
+		refresh: method(obj({ id: str() })),
 		choose: method(obj({ id: str(), checked: int(), model: str(), tier: union([Tier, nul()]) }), bool()),
 	},
 	ticks: { configure: { gives: ["accounts", "choose", "refresh"] } },
 });
 
+export const refreshEvery = 120000;
 export const freshFor = 300000;
+export function stale(report: Report, now: number) {
+	return !!report.problem || report.checked + freshFor <= now;
+}
+export function paused(report: Report, now: number) {
+	return stale(report, now) || !!report.catalogProblem || !report.usage || report.usage.blocked;
+}
+export function offered(offers: Report["offers"], model: string) {
+	return offers.find((o) => o.model === model)?.tiers ?? [];
+}
+
 // Included usage relative to Normal, not a speed estimate.
 const prices = new Map<string, Partial<Record<Tier, number>>>([
 	["gpt-6.3-astra", { priority: 2 }],

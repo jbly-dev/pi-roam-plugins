@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { cp, glob, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -33,15 +34,22 @@ import {
 import type { ConversationView } from "@earendil-works/pi-roam/v1/worker";
 import { Dashboard } from "../own.ts";
 import pkg from "../package.json" with { type: "json" };
+import { credential } from "./fixture.ts";
+
+const codex = builtInKindOf("openai-codex")!;
 
 async function stage(t: TestContext) {
 	// A user installation is a separate directory from Pi's published contracts.
 	const dir = await mkdtemp(join(tmpdir(), "codexmeter-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
-	const app = join(dir, "meter"),
+	const app = join(dir, "package"),
 		stub = join(dir, "fixture");
-	await mkdir(app);
-	for await (const path of glob(["package.json", ...pkg.files])) await cp(path, join(app, path));
+	const archive = execFileSync(
+		"npm",
+		["pack", "--silent", "--offline", "--ignore-scripts", "--pack-destination", dir],
+		{ encoding: "utf8" },
+	).trim();
+	execFileSync("tar", ["-xzf", join(dir, archive), "-C", dir]);
 	await mkdir(stub);
 	await writeFile(
 		join(stub, "plugin.json"),
@@ -57,24 +65,15 @@ async function stage(t: TestContext) {
 		JSON.stringify({ type: "module", peerDependencies: pkg.peerDependencies }),
 	);
 	await cp("test/transport-fixture.ts", join(stub, "worker.ts"));
+	await cp("test/fixture.ts", join(stub, "fixture.ts"));
 	return [app, stub];
-}
-function credential(account: string, sub = "one") {
-	const expires = Date.now() + 3600000;
-	const claims = {
-		exp: Math.floor(expires / 1000),
-		sub,
-		"https://api.openai.com/auth": { chatgpt_account_id: account },
-	};
-	const access = `fake.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.test`;
-	return { type: "oauth" as const, expires, access, refresh: "not-used", accountId: account };
 }
 async function setup(server: TestServer, ctx: Context, two = false) {
 	const me = await owner(server, ctx);
 	const by = { kind: "person" as const, person: me.person };
 	const person = await server.client(me, ctx);
 	const model = ids.model("gpt-6.2-sol");
-	const codex = builtInKindOf("openai-codex")!;
+
 	const { id, pi, work } = await server.host.root(async (call) => {
 		const things = await call.get(Things, {});
 		const pi = await things.pi({}, call);
@@ -119,7 +118,15 @@ async function fresh(server: TestServer, provider: ProviderId, model: ModelId, c
 	}, ctx);
 }
 
+async function refresh(dashboard: Reference<typeof Dashboard>, id: string, ctx: Context) {
+	await dashboard.refresh!({ id }, ctx);
+	const report = dashboard.accounts!.value.find((row) => row.id === id)?.report;
+	assert.ok(report);
+	return report;
+}
+
 async function send(agent: Reference<typeof AgentConversation>, expected: string, ctx: Context) {
+	// AgentConversation.view is opaque on the wire; the session worker publishes a Durable ConversationView.
 	const answers = (v: unknown) =>
 		(v as ConversationView | null)?.entries
 			.flatMap((entry) => entry.model ?? [])
@@ -152,29 +159,34 @@ it("denies viewers and prevents non-owner login managers from changing global sp
 		}, ctx);
 		const manager = await newPerson(server, { name: "Manager", in: [workspace], role: "editor" }, ctx);
 		const store = await thingsStore(server.host, ctx);
-		await store.setRole(
-			{
-				workspace: pi,
-				thing: id,
-				party: { kind: "person", person: manager.person },
-				role: "admin",
-				source: { kind: "manual" },
-				by: { kind: "manual" },
-			},
-			ctx,
-		);
+		const setRole = (role: "admin" | "viewer") =>
+			store.setRole(
+				{
+					workspace: pi,
+					thing: id,
+					party: { kind: "person", person: manager.person },
+					role,
+					source: { kind: "manual" },
+					by: { kind: "manual" },
+				},
+				ctx,
+			);
+		await setRole("admin");
 		const client = await server.client(manager, ctx);
 		await client.root(async (call) => {
 			const dashboard = await call.get(Dashboard, { session });
 			const rows = await until(dashboard.accounts!, (rows) => rows[0]?.current === model, call);
 			assert.equal(rows[0]?.owner, false);
-			const report = await dashboard.refresh!({ id }, call);
+			const report = await refresh(dashboard, id, call);
 			assert.equal(report.usage?.windows[0]?.used, 37);
 			const change = dashboard.choose!({ id, model, checked: report.checked, tier: "priority" }, call);
 			await change.then(
 				(ok) => assert.equal(ok, false),
 				(error) => assert.ok(isChordError(error) && error.code === "forbidden"),
 			);
+			await setRole("viewer");
+			await until(dashboard.accounts!, (rows) => !rows.length, call);
+			await assert.rejects(dashboard.refresh!({ id }, call));
 		}, ctx);
 		assert.deepEqual(server.errors, []);
 	} finally {
@@ -219,14 +231,18 @@ it("shares speeds across workers, resets only one model, isolates logins and rou
 			const first = await call.get(Dashboard, { session: sessionOf(workspace) });
 			await until(first.accounts!, (rows) => rows.some((r) => r.current === sol && r.owner), call);
 			await assert.rejects(first.refresh!({ id: "not-authorized" }, call));
-			const { checked } = await first.refresh!({ id }, call);
+			const { checked } = await refresh(first, id, call);
 			assert.equal(await first.choose!({ id, checked, model: astra, tier: "ultrafast" }, call), false);
 			await person.root(async (scope) => {
 				const second = await scope.get(Dashboard, { session });
 				await until(second.accounts!, (rows) => rows.some((r) => r.current === sol), scope);
 				await second.refresh!({ id }, scope);
-				assert.ok(await first.choose!({ id, checked, model: sol, tier: "ultrafast" }, call));
-				assert.ok(await first.choose!({ id, checked, model: astra, tier: "priority" }, call));
+				const results = await Promise.all([
+					first.choose!({ id, checked, model: sol, tier: "ultrafast" }, call),
+					first.choose!({ id, checked, model: astra, tier: "priority" }, call),
+				]);
+				assert.deepEqual(results, [true, true]);
+				assert.equal(await first.choose!({ id, checked: checked - 1, model: sol, tier: null }, call), false);
 				const rows = await until(
 					second.accounts!,
 					(rows) => rows.find((r) => r.id === id)?.choices.length === 2,
@@ -247,7 +263,7 @@ it("shares speeds across workers, resets only one model, isolates logins and rou
 			await Promise.all([main, agent].map((ref) => send(ref, `example:${sol}:ultrafast`, call)));
 			await person.root(async (scope) => {
 				const second = await scope.get(Dashboard, { session });
-				const report = await second.refresh!({ id }, scope);
+				const report = await refresh(second, id, scope);
 				assert.ok(await second.choose!({ id, checked: report.checked, model: sol, tier: null }, scope));
 				const rows = await until(
 					first.accounts!,
@@ -261,7 +277,7 @@ it("shares speeds across workers, resets only one model, isolates logins and rou
 			await send(agent, `example:${astra}:priority`, call);
 			await switchTo(work);
 			await send(agent, `second:${astra}:absent`, call);
-			const report = await first.refresh!({ id: work }, call);
+			const report = await refresh(first, work, call);
 			assert.ok(await first.choose!({ id: work, checked: report.checked, model: astra, tier: "ultrafast" }, call));
 			await send(agent, `second:${astra}:ultrafast`, call);
 		}, ctx);
@@ -274,14 +290,34 @@ it("shares speeds across workers, resets only one model, isolates logins and rou
 			const agent = await call.get(AgentConversation, { session: sessionAfter, conversation: ROOT_CONVERSATION });
 			await send(agent, `example:${astra}:priority`, call);
 			// Same provider and workspace account, but a different signed-in subject.
-			const codex = builtInKindOf("openai-codex")!;
-			const attempt = await server.host.root(async (hold) => {
-				const signins = await hold.get(CredentialSignIns, { person: me.person });
-				return signins.hold({ flow: flowOf(codex), credential: credential("example", "replacement") }, hold);
-			}, ctx);
 			const provider = await call.get(codex.contract, { workspace: pi, thing: id });
-			await provider.signInAgain!({ attempt }, call);
+			async function replace(subject?: string) {
+				const attempt = await server.host.root(async (hold) => {
+					const signins = await hold.get(CredentialSignIns, { person: me.person });
+					return signins.hold({ flow: flowOf(codex), credential: credential("example", subject) }, hold);
+				}, ctx);
+				await provider.signInAgain!({ attempt }, call);
+			}
+			const dashboard = await call.get(Dashboard, { session: sessionAfter });
+			const prior = await refresh(dashboard, id, call);
+			await until(dashboard.accounts!, (rows) => rows.some((r) => r.id === id && r.choices.length === 1), call);
+			await replace("replacement");
+			// The generation check observes the new identity first. No page refresh or edit.
 			await send(agent, `example:${astra}:absent`, call);
+			const after = await until(
+				dashboard.accounts!,
+				(rows) => rows.some((r) => r.id === id && r.report?.problem === "auth"),
+				call,
+			);
+			const invalidated = after.find((r) => r.id === id);
+			assert.equal(invalidated?.report?.usage, undefined);
+			assert.deepEqual(invalidated?.choices, []);
+			assert.equal(await dashboard.choose!({ id, checked: prior.checked, model: astra, tier: null }, call), false);
+			await dashboard.refresh!({ id }, call);
+			await until(dashboard.accounts!, (rows) => rows.some((r) => r.id === id && !r.choices.length), call);
+			await send(agent, `example:${astra}:absent`, call);
+			await replace();
+			await send(agent, `example:${astra}:priority`, call);
 		}, ctx);
 		assert.deepEqual(server.errors, []);
 	} finally {

@@ -2,7 +2,18 @@ import { defineFacet, type SessionId } from "@earendil-works/pi-roam/v1";
 import { type Access, KeyboardArrowDownIcon, Popover, useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useState } from "react";
-import { type Account, Dashboard, freshFor, multiplier, type Report, type Tier, tiers, type Usage } from "./own.ts";
+import {
+	type Account,
+	Dashboard,
+	multiplier,
+	offered,
+	paused,
+	type Report,
+	stale,
+	type Tier,
+	tiers,
+	type Usage,
+} from "./own.ts";
 import styles from "./panel.module.css";
 import { meterPlugin } from "./plugin.ts";
 import { watchUsage } from "./refresh.ts";
@@ -23,32 +34,36 @@ function Meter({ session }: { session: SessionId }) {
 	if (!rows.length) return null;
 	return <Accounts key={JSON.stringify(rows.map((r) => r.id))} api={hold.held.can.configure} rows={rows} />;
 }
-function Accounts({ rows, api }: { rows: readonly Account[]; api: Api }) {
-	const [reports, setReports] = useState<Record<string, Report>>({});
+function Accounts({ rows: accounts, api }: { rows: readonly Account[]; api: Api }) {
 	const [now, setNow] = useState(Date.now);
 	const { overlap } = useAction(api);
+	// The worker reports Codex errors. If the call itself fails, don't leave
+	// the last successful reading or its controls looking live.
+	const [failed, setFailed] = useState<Record<string, boolean>>({});
+	const rows = accounts.map(
+		(row): Account =>
+			failed[row.id] ? { ...row, choices: [], report: { checked: 0, offers: [], problem: "unavailable" } } : row,
+	);
 	const read = useEffectEvent(async (id: string) => {
 		const result = await overlap((ctx) => api.refresh({ id }, ctx));
-		const report: Report =
-			result.kind === "done" ? result.value : { checked: 0, retryAt: 0, offers: [], problem: "unavailable" };
-		setReports((prev) => ({ ...prev, [id]: report }));
-		return report.retryAt;
+		const unavailable = result.kind === "failed";
+		setFailed((prev) => (!!prev[id] === unavailable ? prev : { ...prev, [id]: unavailable }));
 	});
-	// Accounts is keyed by the exact login list; choices and Last routed must not restart polling.
+	// Accounts is keyed by the exact login list; changing speeds must not restart polling.
 	const [ids] = useState(() => rows.map((row) => row.id));
 	useEffect(() => watchUsage(ids, (id) => read(id), setNow), [ids]);
 	const current = rows.find((row) => row.current) ?? rows[0]!;
 	return (
 		<Popover.Root>
 			<Popover.Trigger className={styles.trigger} aria-label={`Codex usage and speed · ${current.name}`}>
-				{summary(current, reports[current.id], now)}
+				{summary(current, now)}
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner side="top" sideOffset={4} align="start">
 					<Popover.Popup>
 						<div className={styles.panel}>
 							{rows.map((row) => (
-								<AccountCard key={row.id} api={api} row={row} report={reports[row.id]} now={now} />
+								<AccountCard key={row.id} api={api} row={row} now={now} />
 							))}
 						</div>
 					</Popover.Popup>
@@ -88,14 +103,13 @@ function reset(ms: number | undefined, now: number) {
 	if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
 	return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
 }
+const color = (value: number) => (value <= 10 ? "var(--amber)" : "var(--sea)");
 const left = (used: number) => Math.max(0, Math.round((100 - used) * 10) / 10);
 function limits(report?: Report) {
 	return report?.usage?.windows.filter((w) => w.group === "Codex") ?? [];
 }
-function stale(report: Report, now: number) {
-	return !!report.problem || report.checked + freshFor <= now;
-}
-function summary(current: Account, report: Report | undefined, now: number) {
+function summary(current: Account, now: number) {
+	const { report } = current;
 	const windows = limits(report);
 	if (!report || stale(report, now) || report.usage?.blocked || !windows.length)
 		return (
@@ -104,17 +118,21 @@ function summary(current: Account, report: Report | undefined, now: number) {
 			</span>
 		);
 	const value = Math.min(...windows.map((w) => left(w.used)));
-	const color = value <= 10 ? "var(--amber)" : "var(--sea)";
+
 	const hint = windows.map((w) => `${span(w.seconds)} ${left(w.used)}% left`).join(" · ");
 	return (
 		<span className={styles.badge} title={`${current.name} · ${hint}`}>
-			<span className={styles.ring} style={{ background: `conic-gradient(${color} ${value}%,var(--line) 0)` }} />
+			<span
+				className={styles.ring}
+				style={{ background: `conic-gradient(${color(value)} ${value}%,var(--line) 0)` }}
+			/>
 			{value}% left
 		</span>
 	);
 }
 
-function AccountCard({ api, row, report, now }: { api: Api; row: Account; report?: Report; now: number }) {
+function AccountCard({ api, row, now }: { api: Api; row: Account; now: number }) {
+	const { report } = row;
 	const data = report?.usage;
 	const other = data?.windows.filter((w) => w.group !== "Codex") ?? [];
 	function line(w: Usage["windows"][number], i: number) {
@@ -127,7 +145,7 @@ function AccountCard({ api, row, report, now }: { api: Api; row: Account; report
 					{span(w.seconds)}
 				</span>
 				<span className={styles.track}>
-					<span style={{ width: `${value}%`, background: value <= 10 ? "var(--amber)" : "var(--sea)" }} />
+					<span style={{ width: `${value}%`, background: color(value) }} />
 				</span>
 				<strong>{value}% left</strong>
 				<span title={`Reset ${when}`}>↺ {reset(w.reset, now)}</span>
@@ -182,16 +200,15 @@ function SpeedIcon({ tier }: { tier?: Tier }) {
 
 function Speeds({ api, row, report, now }: { api: Api; row: Account; report: Report; now: number }) {
 	const { run, pending } = useAction(api);
-	const [failed, setFailed] = useState(false);
+	const [failedAt, setFailedAt] = useState<number>();
 	const { choices, owner } = row;
-	const paused = stale(report, now) || report.usage?.blocked || report.catalogProblem;
-	const offered = report.offers.filter((o) => o.tiers.length);
-	const models = new Set([...choices, ...offered].map((o) => o.model));
+	const suspended = paused(report, now);
+	const models = new Set([...choices, ...report.offers].map((o) => o.model));
 	if (!models.size && !report.catalogProblem) return null;
 	async function choose(model: string, value: string) {
 		const tier = tiers.find((t) => t === value) ?? null;
 		const result = await run((ctx) => api.choose({ id: row.id, checked: report.checked, model, tier }, ctx));
-		setFailed(result.kind !== "done" || !result.value);
+		setFailedAt(result.kind === "done" && result.value ? undefined : report.checked);
 	}
 	return (
 		<details className={styles.speed}>
@@ -200,16 +217,15 @@ function Speeds({ api, row, report, now }: { api: Api; row: Account; report: Rep
 				{!owner && <span>Only a Pi owner can edit speeds.</span>}
 				{report.catalogProblem && <span>Models: {notices[report.catalogProblem]}</span>}
 				{Array.from(models, (model) => {
-					const offer = report.offers.find((o) => o.model === model);
+					const available = offered(report.offers, model);
 					const active = choices.find((c) => c.model === model)?.tier;
-					const blocked = paused || !offer?.tiers.length;
-					const suspended = active && (blocked || !offer?.tiers.includes(active));
+					const blocked = suspended || !available.length;
 					return (
 						<label key={model} className={styles.model}>
 							<span>
 								{model}
 								{row.current === model && <span className={styles.dot} title="Current model" />}
-								{suspended && <small>Paused</small>}
+								{active && (suspended || !available.includes(active)) && <small>Paused</small>}
 							</span>
 							<span className={styles.picker} data-active={active}>
 								<SpeedIcon tier={active} />
@@ -218,17 +234,17 @@ function Speeds({ api, row, report, now }: { api: Api; row: Account; report: Rep
 									aria-label={`Speed for ${model} on ${row.name}`}
 									title={`${active ? label(active) : "Normal"} · Pi-wide until reset. Requests may cost more. ?× means unknown usage cost.`}
 									value={active ?? ""}
-									disabled={!owner || pending || (!!blocked && !active)}
+									disabled={!owner || pending || (blocked && !active)}
 									onChange={(event) => choose(model, event.target.value)}
 								>
 									<optgroup label="Pi-wide requests · usage">
 										<option value="">Normal</option>
 										{tiers.map((tier) => {
-											const offered = offer?.tiers.includes(tier);
+											const eligible = available.includes(tier);
 											const cost = `${multiplier(model, tier) ?? "?"}×`;
 											return (
-												<option key={tier} value={tier} disabled={!!paused || !offered}>
-													{label(tier)} {offered ? cost : tier === active ? "" : "· not offered"}
+												<option key={tier} value={tier} disabled={suspended || !eligible}>
+													{label(tier)} {eligible ? cost : tier === active ? "" : "· not offered"}
 												</option>
 											);
 										})}
@@ -238,7 +254,7 @@ function Speeds({ api, row, report, now }: { api: Api; row: Account; report: Rep
 						</label>
 					);
 				})}
-				{failed && (
+				{failedAt === report.checked && (
 					<span role="alert" className={styles.warn}>
 						Couldn’t apply. Wait for the next update.
 					</span>

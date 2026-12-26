@@ -1,8 +1,11 @@
+import { refreshEvery } from "./own.ts";
+
 // One clock for reset labels and all logins. A slow or rate-limited login
-// doesn't hold up the others, and hidden pages have no timer.
+// doesn't hold up the others, and hidden pages have no timer. The worker
+// owns Retry-After: a new sign-in must not inherit the previous one's wait.
 export function watchUsage(
 	ids: readonly string[],
-	read: (id: string) => Promise<number>,
+	read: (id: string) => Promise<void>,
 	setNow: (now: number) => void,
 	page: Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> = document,
 ) {
@@ -16,10 +19,8 @@ export function watchUsage(
 		for (const id of ids) {
 			if (now < (due.get(id) ?? 0)) continue;
 			due.set(id, Infinity);
-			void read(id).then(
-				(retry) => due.set(id, Math.max(now + 120000, retry)),
-				() => due.set(id, now + 120000),
-			);
+			const done = () => due.set(id, now + refreshEvery);
+			void read(id).then(done, done);
 		}
 		timer = setTimeout(tick, 15000);
 	}

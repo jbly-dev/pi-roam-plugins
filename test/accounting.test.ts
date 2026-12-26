@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { zstdDecompressSync } from "node:zlib";
 import { loadProvider, normalizeContext } from "@earendil-works/pi-roam/v1/worker";
-import { route } from "../codex.ts";
+import { record, route } from "../codex.ts";
 import { accountedSpeed, newThread, query } from "./accounting.ts";
+import { bodyOf, credential, sse } from "./fixture.ts";
 
 const sol = "gpt-6.2-sol";
 it("uses Codex-shaped roots and rejects overlapping accounting queries before sending", async (t) => {
@@ -74,15 +74,26 @@ it("matches isolated task usage by thread, not request order, and rejects ambigu
 	assert.equal(accountedSpeed({ ...one, groups: [{ model: sol }] }, sol), "unknown");
 });
 
+it("binds accounting to the requested account and sanitizes transport and JSON failures", async (t) => {
+	const auth = { token: "fake", account: "fixture", key: "fixture" };
+	const threads = [newThread()];
+	const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ threads, account_id: "other" }));
+	await assert.rejects(query(auth, threads), { message: "denied" });
+	fetch.mock.mockImplementation(async () => new Response("secret"));
+	await assert.rejects(query(auth, threads), { message: "invalid" });
+	fetch.mock.mockImplementation(async () => {
+		throw new Error("secret");
+	});
+	await assert.rejects(query(auth, threads), { message: "offline" });
+});
+
 it("pi-ai 1.12: the same raw default can have different price estimates; neither proves speed", async () => {
 	const provider = await loadProvider("openai-codex");
 	assert.ok(provider);
 	const model = provider.getModels().find((m) => m.id === sol);
 	assert.ok(model);
 	const context = normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] });
-	const claims = { "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } };
-	const apiKey = `fake.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.test`;
-	const item = { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text: "OK" }] };
+	const apiKey = credential("fixture").access;
 	const usage = { input_tokens: 1000, output_tokens: 1, total_tokens: 1001 };
 	for (const [path, raw, expectedWire, multiplier] of [
 		["simple", "default", undefined, 1],
@@ -92,12 +103,6 @@ it("pi-ai 1.12: the same raw default can have different price estimates; neither
 		["hook", "ultrafast", "priority", 1],
 	] as const) {
 		// The synthetic server never reads the requested tier to produce its answer.
-		const response = { id: "r", model: sol, status: "completed", output: [item], usage, service_tier: raw };
-		const events = [
-			{ type: "response.created", response: { id: "r", service_tier: "auto" } },
-			{ type: "response.output_item.done", output_index: 0, item },
-			{ type: "response.completed", response },
-		];
 		const received: unknown[] = [];
 		const sent: unknown[] = [];
 		const options = {
@@ -110,18 +115,12 @@ it("pi-ai 1.12: the same raw default can have different price estimates; neither
 					? route({ model, payload }, model.provider, { model: sol, tier: "priority" })?.payload
 					: undefined,
 			onProviderStreamEvent(event: unknown) {
-				const { response } = event as { response?: { service_tier?: unknown } };
-				if (response) received.push(response.service_tier);
+				const { response } = record(event);
+				if (response) received.push(record(response).service_tier);
 			},
 			fetch: async (_url: unknown, init?: RequestInit) => {
-				const body = init?.body;
-				sent.push(
-					JSON.parse(typeof body === "string" ? body : zstdDecompressSync(body as Uint8Array).toString())
-						.service_tier,
-				);
-				return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
-					headers: { "content-type": "text/event-stream" },
-				});
+				sent.push(bodyOf(init?.body).service_tier);
+				return sse(sol, "OK", { usage, service_tier: raw });
 			},
 		};
 		const stream: ReturnType<typeof provider.streamSimple> =
