@@ -1,6 +1,8 @@
 # Testing Codex Meter
 
-From a source checkout with Node 26.15.1 and Pi Roam 1.12.0, install with `npm install --ignore-scripts`. For offline checks:
+From the repository root with Node 26.15.1 and Pi Roam 1.12.0, run `cd plugins/codex-meter` and `npm install --ignore-scripts`. Run all commands below in that plugin folder.
+
+## Offline checks
 
 - `npm run check` — TypeScript, Biome and plugin validation.
 - `npm test` — synthetic credentials and responses only. Pi servers and workers run the actual `npm pack` tarball beside a test transport (requires npm and tar). CLI tests run the real entry point under Node permissions without network access, with an in-memory login and simulated clock and sockets.
