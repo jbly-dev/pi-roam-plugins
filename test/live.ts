@@ -1,10 +1,14 @@
-// Standalone probe only. No credential writes, retries or fallback to SSE.
+// --live alone reads the catalog and limits. Explicit pairs spend quota once
+// each, then wait up to 195s for isolated task accounting. No credential writes,
+// inference retries, SSE fallback or lookups of existing sessions.
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { loadProvider, normalizeContext } from "@earendil-works/pi-roam/v1/worker";
 import { backend, Failure, login, offers, readCodex, usage } from "../codex.ts";
 import { Meter } from "../meter.ts";
+import { accountedSpeed, newThread, query } from "./accounting.ts";
 
 // Print only catalog IDs and known protocol values, never response bodies or headers.
 function tier(value: unknown) {
@@ -52,7 +56,8 @@ async function run() {
 		})),
 	);
 	const pairs = menu.flatMap((o) => o.tiers.map((tier) => ({ model: o.model, tier, id: provider.id, key: auth.key })));
-	for (const name of new Set(requests)) {
+	if (!requests.length) return;
+	const probes = Array.from(new Set(requests), (name) => {
 		const choice = pairs.find((c) => name === `${c.model}:${c.tier}`);
 		const model = models.find((m) => (choice ? m.id === choice.model : name === `${m.id}:normal`));
 		if (
@@ -62,20 +67,36 @@ async function run() {
 			!menu.some((o) => o.model === model.id && o.tiers.length)
 		)
 			throw new Error();
-		let sent = false,
+		return { name, choice, model, thread: newThread() };
+	});
+	const threads = probes.map((probe) => probe.thread);
+	console.log("Checking isolated task accounting. A speed group is not proof of execution speed.");
+	const initial = await query(auth, threads);
+	if (initial.some((row) => row.data_status !== "unavailable" || row.groups.length)) throw new Error();
+	for (const { name, choice, model, thread } of probes) {
+		const ids = { thread_id: thread.thread_id, session_id: thread.thread_id, turn_id: crypto.randomUUID() };
+		const client_metadata = { ...ids, "x-codex-turn-metadata": JSON.stringify(ids) };
+		let socket: WebSocket | undefined,
+			wireTier: string | undefined,
 			completed = false,
-			actualModel = "unknown",
-			actualTier = "unknown";
+			returnedModel = "unknown",
+			rawTier = "unknown";
 		const observed = new Set<string>();
 		// Check the actual serialized response.create frame in this CLI process only.
 		const send = WebSocket.prototype.send;
 		WebSocket.prototype.send = function (frame) {
-			if (sent || this.url !== "wss://chatgpt.com/backend-api/codex/responses" || typeof frame !== "string")
+			if (socket || this.url !== "wss://chatgpt.com/backend-api/codex/responses" || typeof frame !== "string")
 				throw new Error();
 			const body = JSON.parse(frame);
-			if (body.type !== "response.create" || body.model !== model.id || body.service_tier !== choice?.tier)
+			if (
+				body.client_metadata?.thread_id !== ids.thread_id ||
+				body.type !== "response.create" ||
+				body.model !== model.id ||
+				body.service_tier !== choice?.tier
+			)
 				throw new Error();
-			sent = true;
+			socket = this;
+			wireTier = body.service_tier === undefined ? "absent" : tier(body.service_tier);
 			return send.call(this, frame);
 		};
 		try {
@@ -85,6 +106,8 @@ async function run() {
 					normalizeContext({ messages: [{ role: "user", content: "Reply only OK.", timestamp: Date.now() }] }),
 					{
 						apiKey: auth.token,
+						sessionId: ids.session_id,
+						headers: { "thread-id": ids.thread_id },
 						transport: "websocket",
 						maxRetries: 0,
 						signal: AbortSignal.timeout(30000),
@@ -92,44 +115,73 @@ async function run() {
 						fetch: async () => {
 							throw new Error("No fallback");
 						},
-						onPayload: async (payload) =>
-							(await meter.request({ model, payload }, source, () => (choice ? [choice] : [])))?.payload,
+						onPayload: async (payload) => {
+							const routed = await meter.request({ model, payload }, source, () => (choice ? [choice] : []));
+							return { ...((routed?.payload ?? payload) as object), client_metadata };
+						},
 						onProviderStreamEvent: (event) => {
 							const { type, response, headers } = event as {
 								type: string;
-								response?: { model?: unknown; service_tier?: unknown; metadata?: object; headers?: object };
+								response?: {
+									model?: unknown;
+									service_tier?: unknown;
+									metadata?: object;
+									headers?: object;
+									usage?: object;
+									usage_metadata?: object;
+								};
 								headers?: object;
 							};
-							for (const fields of [headers, response?.headers, response?.metadata])
+							for (const fields of [
+								headers,
+								response?.headers,
+								response?.metadata,
+								response?.usage,
+								response?.usage_metadata,
+							])
 								for (const [key, value] of Object.entries(fields ?? {}))
 									if (/tier|speed|priority/i.test(key)) observed.add(`metadata:${tier(value)}`);
 							if (response?.service_tier) observed.add(tier(response.service_tier));
 							if (type !== "response.completed" && type !== "response.done") return;
+							// Do not retain a five-minute pi-ai pool entry for a one-shot thread.
+							socket?.close();
 							completed = true;
-							actualModel = slug(response?.model);
-							actualTier = tier(response?.service_tier);
+							returnedModel = slug(response?.model);
+							rawTier = tier(response?.service_tier);
 						},
 					},
 				)
 				.result();
-			const verified =
-				sent &&
-				completed &&
-				actualModel === model.id &&
-				actualTier === (choice?.tier ?? "default") &&
-				result.stopReason === "stop";
-			console.log(name, { sent, completed, actualModel, actualTier, observed, verified });
-			if (!verified) process.exitCode = 1;
-			if (!completed) break;
+			// No serviceTier option reaches pi-ai's pricing resolver on this path.
+			// Neither that estimate nor a matching raw field verifies the delivered tier.
+			console.log(name, { wireTier, completed, returnedModel, rawTier, observed });
+			if (!wireTier || !completed || returnedModel !== model.id || result.stopReason !== "stop") throw new Error();
+			const reported = rawTier === "fast" ? "priority" : rawTier;
+			if (["priority", "ultrafast", "flex"].includes(reported) && reported !== choice?.tier) process.exitCode = 1;
 		} finally {
 			WebSocket.prototype.send = send;
 		}
 	}
+	// Codex TUI thread_usage.rs settlement delays. No fallback to client pricing.
+	for (const delay of [15, 60, 120]) {
+		await wait(delay * 1000);
+		const rows = await query(auth, threads);
+		const readings = probes.map(({ name, model, choice }, index) => {
+			const speed = accountedSpeed(rows[index], model.id);
+			const expected = choice?.tier === "priority" ? "fast" : (choice?.tier ?? "standard");
+			return { name, speed, accountingMatches: speed === expected };
+		});
+		console.table(readings);
+		const failed = readings.filter((row) => !row.accountingMatches);
+		if (!failed.length) return;
+		if (failed.some(({ speed }) => speed !== "unavailable" && speed !== "partial")) break;
+	}
+	process.exitCode = 1;
 }
 run().catch((e: unknown) => {
 	console.error(
 		"Probe stopped:",
-		e instanceof Failure ? e.problem : "check --live, login, offered pairs and connectivity",
+		e instanceof Failure ? e.problem : "check --live, login, offered pairs, accounting and connectivity",
 	);
 	process.exitCode = 1;
 });
