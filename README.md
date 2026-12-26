@@ -2,6 +2,10 @@
 
 [Codex Meter](plugins/codex-meter/README.md) shows Codex usage and lets Pi owners set speed defaults per login and model. See [tests and diagnostics](plugins/codex-meter/test/README.md) and the [changelog](plugins/codex-meter/CHANGELOG.md).
 
+<img src="plugins/codex-meter/screenshots/accounts.png" width="450" alt="Codex Meter showing Personal and Work usage, reset times and per-model speed settings">
+
+*Synthetic accounts and usage. One bolt means Fast; two mean Ultra Fast.*
+
 With Pi Roam running, install from Git:
 
 ```sh

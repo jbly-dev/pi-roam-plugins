@@ -8,6 +8,10 @@ From the repository root with Node 26.15.1 and Pi Roam 1.12.0, run `cd plugins/c
 - `npm test` — synthetic credentials and responses only. Pi servers and workers run the actual `npm pack` tarball beside a test transport (requires npm and tar). CLI tests run the real entry point under Node permissions without network access, with an in-memory login and simulated clock and sockets.
 - `PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=/path/to/chromium npm test` — include desktop and phone layouts in Chromium. Set `PI_ROAM_SHOTS` to choose a screenshot directory.
 
+### README screenshots
+
+Use the Chromium test above with `PI_ROAM_SHOTS` set to a temporary directory, never a live session. For the README crops, temporarily use a 375 × 640 viewport in `integration.test.ts`. Capture `codex-closed` in dark mode (click outside the composer first) and `codex-meter-speed` in light mode (click the Personal heading to clear focus). For 2× PNGs, use `Page.captureScreenshot` with `clip: { x: 0, y: 640 - height, width: 375, height, scale: 2 }`. Use heights 174 for `composer.png` and 268 for `accounts.png`. Check the crops before replacing the files in `screenshots/`.
+
 ## Opt-in diagnostics
 
 `npm run probe -- --live` — read-only comparison using an unexpired local Pi CLI Codex login in `~/.pi/agent/auth.json`, not Roam's credential store. From a source checkout, append e.g. `gpt-6.2-sol:normal gpt-6.2-sol:ultrafast` to **spend quota** on one small completion per distinct eligible pair (maximum 16). This also checks [consumer task accounting](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/backend-client/src/client/task_usage.rs) for those fresh IDs only. Missing or mismatched speed groups exit nonzero after at most three post-turn reads (successive waits of 15, 60 and 120 seconds). A match indicates accounting class, not physical speed. No credential refresh, settings changes or writes.

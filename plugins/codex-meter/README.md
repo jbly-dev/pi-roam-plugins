@@ -2,6 +2,10 @@
 
 The ring beside the model shows the lowest remaining Codex allowance on the session login (or the first eligible login). Click for all accounts and reset times. Usage refreshes every two minutes while the page is visible and catches up on return. Failed or stale readings are marked.
 
+<img src="https://raw.githubusercontent.com/jbly-dev/pi-roam-plugins/main/plugins/codex-meter/screenshots/composer.png" width="450" alt="Usage ring showing 32% left beside GPT-6.2 Sol in the dark composer">
+
+*Synthetic usage: 32% left for the week, 63% for the five-hour window. The ring shows the lower value.*
+
 ## Install
 
 Tested with Pi Roam 1.12.0 and Node 26.15.1. With Pi running, choose **one** source:
@@ -16,6 +20,10 @@ Open a Coding session with **Configure** access. You need **Manage** on a built-
 ## Speed requests
 
 **Only a Pi owner can edit speeds.** Open **Normal** or **Speeds** beside a login. Click a model’s icon to choose Normal (gauge), Fast (one bolt) or Ultra Fast (two bolts). Normal clears only that login’s default for that model. The plugin never changes the model or reasoning level.
+
+<img src="https://raw.githubusercontent.com/jbly-dev/pi-roam-plugins/main/plugins/codex-meter/screenshots/accounts.png" width="450" alt="Personal and Work usage with two bolts for Sol and one for Astra under Personal">
+
+*In this synthetic example, Personal requests Ultra Fast for Sol and Fast for Astra. Work stays on Normal.*
 
 - **Pi-wide until reset.** Matching generation requests across workspaces, sessions, agents and subagents use the saved default, even with no page open or after a restart. Anyone using that provider can consume more allowance. Other providers, apps, compaction and already-tiered requests are untouched.
 - **Availability depends on the login.** Both Pi and the login’s [Codex catalog](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/endpoint/models.rs) must offer the exact model. Fast requires `priority` and Ultra Fast requires `ultrafast` in its eligible service tiers. Prices do not determine eligibility.
