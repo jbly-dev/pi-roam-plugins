@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "jbly.codexmeter",
+	"version": "0.1.0",
+	"title": "Codex Meter",
+	"icon": "monitoring",
+	"description": "ChatGPT subscription windows and session speed controls for OpenAI Codex agents.",
+	"requires": ["pi.providers", "pi.harness", "pi.sessions", "pi.transcript"]
+}

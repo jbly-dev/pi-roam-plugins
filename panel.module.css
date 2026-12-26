@@ -1,0 +1,188 @@
+.panel,
+.trigger {
+	--line: color-mix(in srgb, currentColor 17%, transparent);
+	--ink: var(--semantic-color-text-primary, light-dark(#19232d, #edf2f7));
+	--muted: var(--semantic-color-text-secondary, light-dark(#56626b, #b2bec6));
+	--sea: light-dark(#008773, #4ccaba);
+	--amber: light-dark(#a1530a, #f8bb79);
+	color: var(--muted);
+	font:
+		12px / 1.45 system-ui,
+		sans-serif;
+	font-variant-numeric: tabular-nums;
+}
+.trigger {
+	cursor: pointer;
+	background: none;
+	padding: 2px 6px;
+	border: 0;
+	border-radius: 5px;
+	flex-shrink: 0;
+}
+.trigger:hover,
+.trigger[aria-expanded="true"] {
+	background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	white-space: nowrap;
+}
+.ring {
+	display: inline-block;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	mask: radial-gradient(circle, transparent 42%, black 47%);
+}
+.panel {
+	width: min(270px, calc(100vw - 56px));
+	max-height: min(65vh, 460px);
+	overflow: auto;
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+.card {
+	position: relative;
+	padding: 3px 4px;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 4px;
+}
+.card + .card {
+	border-top: 1px solid var(--line);
+	margin-top: 7px;
+	padding-top: 10px;
+}
+.heading,
+.line,
+.buttons {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.heading {
+	min-height: 20px;
+	padding-right: 75px;
+}
+.panel strong {
+	color: var(--ink);
+	font-weight: 550;
+}
+.heading strong {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 13px;
+}
+.heading small {
+	text-transform: capitalize;
+	font-size: 11px;
+}
+.dot {
+	width: 5px;
+	height: 5px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--sea);
+}
+.line {
+	font-size: 11.5px;
+}
+.line > span:first-child {
+	min-width: 19px;
+	max-width: 76px;
+}
+.line > span:last-child {
+	min-width: 66px;
+	text-align: right;
+}
+.track {
+	height: 4px;
+	border-radius: 5px;
+	overflow: hidden;
+	flex: 1;
+	background: var(--line);
+}
+.track span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+}
+.panel summary {
+	cursor: pointer;
+	list-style: none;
+	font-size: 11.5px;
+}
+.panel summary::-webkit-details-marker {
+	display: none;
+}
+.panel summary:after {
+	content: "⌄";
+	margin-left: 4px;
+}
+.panel details[open] summary:after {
+	content: "⌃";
+}
+.panel summary:hover {
+	color: var(--sea);
+}
+.speed > summary {
+	position: absolute;
+	top: 3px;
+	right: 4px;
+	line-height: 20px;
+}
+.card + .card .speed > summary {
+	top: 10px;
+}
+.card:has(.speed > summary[data-active]) .heading {
+	padding-right: 139px;
+}
+.speed:not([open]) {
+	height: 0;
+	margin-top: -4px;
+}
+.controls {
+	display: grid;
+	gap: 6px;
+	grid-template-columns: minmax(0, 1fr);
+	font-size: 11.5px;
+	padding-top: 4px;
+}
+.warn {
+	color: var(--amber);
+	font-size: 11.5px;
+}
+.panel button,
+.panel select {
+	background: transparent;
+	cursor: pointer;
+	color: var(--ink);
+	border: 1px solid var(--line);
+	border-radius: 5px;
+	padding: 4px;
+	font: inherit;
+	min-height: 27px;
+}
+.panel option {
+	color: CanvasText;
+	background: Canvas;
+}
+.buttons {
+	gap: 3px;
+	flex-wrap: wrap;
+}
+.buttons button {
+	flex: auto;
+}
+.panel button:disabled {
+	cursor: default;
+}
+.panel button:enabled:hover,
+.panel button[aria-pressed="true"] {
+	color: var(--sea);
+	border-color: var(--sea);
+	background: color-mix(in srgb, var(--sea) 8%, transparent);
+}
